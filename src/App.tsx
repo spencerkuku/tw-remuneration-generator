@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
-import { Calculator, Download, Loader2, FileText, User, Building, DollarSign, Eye, Trash2, Plus, Percent, ArrowRight, Github } from 'lucide-react';
+import { Download, Loader2, FileText, Building, Eye, Trash2, ArrowRight, Github } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import { TAX_RULES } from './constants/taxRules';
@@ -8,13 +8,12 @@ import { useLocalStorage } from './hooks/useLocalStorage';
 import { formatCurrency } from './utils/formatters';
 import { ReceiptTemplate } from './components/ReceiptTemplate';
 import { Toaster, toast } from 'react-hot-toast';
+import { CalculationForm } from './components/CalculationForm';
+import { PayeeInfoForm } from './components/PayeeInfoForm';
+import { ReceiptFormProvider, type ReceiptFormContextValue } from './contexts/ReceiptFormContext';
+import type { CalculatedRow, Installment, ReceiptData, Totals } from './types/receipt';
 
-interface Installment {
-  id: string;
-  ratio: number;
-}
-
-const initialReceiptData = {
+const createInitialReceiptData = (): ReceiptData => ({
   payerName: '',
   date: new Date().toISOString().split('T')[0],
   payeeName: '',
@@ -35,7 +34,9 @@ const initialReceiptData = {
   hasLaborInsurance: false,
   idFrontImage: '',
   idBackImage: ''
-};
+});
+
+const createDefaultInstallments = (): Installment[] => [{ id: crypto.randomUUID(), ratio: 100 }];
 
 const addWatermarkToImage = (dataUrl: string, text: string): Promise<string> => {
   return new Promise((resolve) => {
@@ -93,15 +94,11 @@ const addWatermarkToImage = (dataUrl: string, text: string): Promise<string> => 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'trial' | 'real'>('trial');
 
-  const [trialReceiptData, setTrialReceiptData] = useLocalStorage('trialReceiptData', initialReceiptData);
-  const [trialInstallments, setTrialInstallments] = useLocalStorage<Installment[]>('trialInstallments', [
-    { id: crypto.randomUUID(), ratio: 100 }
-  ]);
+  const [trialReceiptData, setTrialReceiptData] = useLocalStorage<ReceiptData>('trialReceiptData', createInitialReceiptData());
+  const [trialInstallments, setTrialInstallments] = useLocalStorage<Installment[]>('trialInstallments', createDefaultInstallments());
 
-  const [realReceiptData, setRealReceiptData] = useLocalStorage('realReceiptData', initialReceiptData);
-  const [realInstallments, setRealInstallments] = useLocalStorage<Installment[]>('realInstallments', [
-    { id: crypto.randomUUID(), ratio: 100 }
-  ]);
+  const [realReceiptData, setRealReceiptData] = useLocalStorage<ReceiptData>('realReceiptData', createInitialReceiptData());
+  const [realInstallments, setRealInstallments] = useLocalStorage<Installment[]>('realInstallments', createDefaultInstallments());
 
   const receiptData = activeTab === 'trial' ? trialReceiptData : realReceiptData;
   const setReceiptData = activeTab === 'trial' ? setTrialReceiptData : setRealReceiptData;
@@ -109,12 +106,13 @@ export default function App() {
   const installments = activeTab === 'trial' ? trialInstallments : realInstallments;
   const setInstallments = activeTab === 'trial' ? setTrialInstallments : setRealInstallments;
 
-  const [currentPrintRow, setCurrentPrintRow] = useState<any>(null);
+  const [currentPrintRow, setCurrentPrintRow] = useState<CalculatedRow | null>(null);
   const [previewRowId, setPreviewRowId] = useState<string | null>(null);
 
   const [isGenerating, setIsGenerating] = useState<string | false>(false);
   const [showPreview, setShowPreview] = useState(false);
   const [showImportConfirm, setShowImportConfirm] = useState(false);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
   const fileInputFrontRef = useRef<HTMLInputElement>(null);
   const fileInputBackRef = useRef<HTMLInputElement>(null);
 
@@ -135,7 +133,7 @@ export default function App() {
 
   const totalRatio = installments.reduce((sum, inst) => sum + (inst.ratio || 0), 0);
 
-  const calculatedData = useMemo(() => {
+  const calculatedData = useMemo<CalculatedRow[]>(() => {
     const totalAmount = receiptData.amount || 0;
     
     return installments.map((inst, index) => {
@@ -176,7 +174,7 @@ export default function App() {
     });
   }, [receiptData, installments]);
 
-  const totals = useMemo(() => {
+  const totals = useMemo<Totals>(() => {
     return calculatedData.reduce((acc, curr) => ({
       amount: acc.amount + curr.amount,
       tax: acc.tax + curr.tax,
@@ -201,7 +199,7 @@ export default function App() {
     }
   };
 
-  const handleDownloadPDF = (row: any) => {
+  const handleDownloadPDF = (row: CalculatedRow) => {
     // Validation
     if (receiptData.nationality === 'domestic' && receiptData.payeeId && !validateTaiwanId(receiptData.payeeId)) {
       toast.error('身分證字號格式不正確，請重新確認。');
@@ -249,6 +247,52 @@ export default function App() {
         setCurrentPrintRow(null);
       }
     }, 100);
+  };
+
+  const handleClearAllData = () => {
+    setTrialReceiptData(createInitialReceiptData());
+    setTrialInstallments(createDefaultInstallments());
+    setRealReceiptData(createInitialReceiptData());
+    setRealInstallments(createDefaultInstallments());
+
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem('trialReceiptData');
+      window.localStorage.removeItem('trialInstallments');
+      window.localStorage.removeItem('realReceiptData');
+      window.localStorage.removeItem('realInstallments');
+    }
+
+    if (fileInputFrontRef.current) {
+      fileInputFrontRef.current.value = '';
+    }
+
+    if (fileInputBackRef.current) {
+      fileInputBackRef.current.value = '';
+    }
+
+    setActiveTab('trial');
+    setShowPreview(false);
+    setShowImportConfirm(false);
+    setCurrentPrintRow(null);
+    setPreviewRowId(null);
+    setIsGenerating(false);
+    setShowClearConfirm(false);
+    toast.success('所有資料已清除。');
+  };
+
+  const formContextValue: ReceiptFormContextValue = {
+    activeTab,
+    receiptData,
+    setReceiptData,
+    installments,
+    totalRatio,
+    totals,
+    handleAddInstallment,
+    handleRemoveInstallment,
+    handleRatioChange,
+    handleImageUpload,
+    fileInputFrontRef,
+    fileInputBackRef,
   };
 
   return (
@@ -317,292 +361,84 @@ export default function App() {
             )}
           </div>
           <div className="flex gap-2">
+            <button
+              onClick={() => setShowClearConfirm(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 rounded-lg text-sm font-medium transition-colors shadow-sm"
+            >
+              <Trash2 className="w-4 h-4" />
+              清除所有資料
+            </button>
           </div>
         </div>
 
-        <div className={`grid grid-cols-1 ${activeTab === 'real' ? 'lg:grid-cols-2' : 'max-w-3xl mx-auto w-full'} gap-6`}>
-          
-          {/* Left Column: Basic Info & Payer */}
-          <div className="space-y-6">
-            
-            {/* Calculation Section */}
-            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
-              <h2 className="text-lg font-semibold flex items-center gap-2 mb-4 border-b border-slate-100 pb-3">
-                <Calculator className="w-5 h-5 text-indigo-500" />
-                金額與稅務計算
-              </h2>
-              
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">支領金額 (NT$)</label>
-                  <input
-                    type="number"
-                    value={receiptData.amount || ''}
-                    onChange={(e) => setReceiptData({...receiptData, amount: Number(e.target.value)})}
-                    className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
-                    placeholder="請輸入總金額"
-                  />
-                </div>
+        <ReceiptFormProvider value={formContextValue}>
+          <div className={`grid grid-cols-1 ${activeTab === 'real' ? 'lg:grid-cols-2' : 'max-w-3xl mx-auto w-full'} gap-6`}>
 
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">身分國籍</label>
-                    <select
-                      value={receiptData.nationality}
-                      onChange={(e) => setReceiptData({...receiptData, nationality: e.target.value})}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-                    >
-                      <option value="domestic">本國籍</option>
-                      <option value="foreign_over_183">外國籍在台滿 183 天</option>
-                      <option value="foreign_under_183">外國籍在台未滿 183 天</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">所得類別</label>
-                    <select
-                      value={receiptData.incomeType}
-                      onChange={(e) => setReceiptData({...receiptData, incomeType: e.target.value})}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
-                    >
-                      <option value="50">50 薪資所得</option>
-                      <option value="9A">9A 執行業務所得</option>
-                      <option value="9B">9B 稿費</option>
-                      <option value="92">92 其他所得</option>
-                    </select>
-                  </div>
-                </div>
+            {/* Left Column: Basic Info & Payer */}
+            <div className="space-y-6">
+              <CalculationForm />
 
-                <div className="flex items-center gap-2 mt-2">
-                  <input
-                    type="checkbox"
-                    id="hasLaborInsurance"
-                    checked={receiptData.hasLaborInsurance}
-                    onChange={(e) => setReceiptData({...receiptData, hasLaborInsurance: e.target.checked})}
-                    className="w-4 h-4 text-indigo-600 rounded border-gray-300 focus:ring-indigo-500"
-                  />
-                  <label htmlFor="hasLaborInsurance" className="text-sm text-slate-700">
-                    已提供職業工會健保加保證明 (免扣二代健保)
-                  </label>
-                </div>
-
-                <div className="pt-4 border-t border-slate-100 mt-4">
-                  <div className="flex items-center justify-between mb-3">
-                    <label className="block text-sm font-medium text-slate-700">
-                      分期設定 (比例)
-                    </label>
-                    <span className={`text-xs font-semibold px-2 py-1 rounded-full ${totalRatio === 100 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
-                      總計: {totalRatio}%
-                    </span>
-                  </div>
-                  
-                  <div className="space-y-3">
-                    {installments.map((inst, index) => (
-                      <div key={inst.id} className="flex items-center gap-2">
-                        <div className="flex-none w-16 text-sm text-slate-500 font-medium">
-                          第 {index + 1} 期
-                        </div>
-                        <div className="relative flex-1">
-                          <input
-                            type="number"
-                            value={inst.ratio === 0 ? '' : inst.ratio}
-                            onChange={(e) => handleRatioChange(inst.id, Number(e.target.value))}
-                            className="w-full pl-3 pr-8 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
-                            placeholder="0"
-                            min="0"
-                            max="100"
-                          />
-                          <Percent className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                        </div>
-                        <button
-                          onClick={() => handleRemoveInstallment(inst.id)}
-                          disabled={installments.length <= 1}
-                          className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
-                        >
-                          <Trash2 className="w-5 h-5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-
-                  <button
-                    onClick={handleAddInstallment}
-                    className="mt-4 w-full flex items-center justify-center gap-2 py-2 px-4 border border-dashed border-slate-300 rounded-lg text-sm font-medium text-slate-600 hover:border-indigo-500 hover:text-indigo-600 hover:bg-indigo-50 transition-all"
-                  >
-                    <Plus className="w-4 h-4" />
-                    新增一期
-                  </button>
-                </div>
-
-                {/* Live Calculation Results */}
-                <div className="mt-6 bg-slate-50 p-4 rounded-xl border border-slate-100">
-                  <div className="grid grid-cols-2 gap-y-2 text-sm">
-                    <div className="text-slate-500">總支領金額：</div>
-                    <div className="text-right font-mono text-slate-900">{formatCurrency(totals.amount)}</div>
-                    
-                    <div className="text-slate-500">總代扣所得稅：</div>
-                    <div className="text-right font-mono text-rose-600">{totals.tax > 0 ? `-${formatCurrency(totals.tax)}` : '0'}</div>
-                    
-                    <div className="text-slate-500">總二代健保：</div>
-                    <div className="text-right font-mono text-rose-600">{totals.nhi > 0 ? `-${formatCurrency(totals.nhi)}` : '0'}</div>
-                    
-                    <div className="col-span-2 border-t border-slate-200 my-1"></div>
-                    
-                    <div className="text-slate-700 font-bold">總支領淨額：</div>
-                    <div className="text-right font-mono font-bold text-indigo-700 text-lg">{formatCurrency(totals.net)}</div>
+              {/* Payer Info */}
+              {activeTab === 'real' && (
+                <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+                  <h2 className="text-lg font-semibold flex items-center gap-2 mb-4 border-b border-slate-100 pb-3">
+                    <Building className="w-5 h-5 text-indigo-500" />
+                    給付單位與勞務資訊
+                  </h2>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="col-span-2">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">給付單位 (公司名稱)</label>
+                      <input
+                        type="text"
+                        value={receiptData.payerName}
+                        onChange={e => setReceiptData({ ...receiptData, payerName: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                        placeholder="某某股份有限公司"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">勞務內容</label>
+                      <input
+                        type="text"
+                        value={receiptData.description}
+                        onChange={e => setReceiptData({ ...receiptData, description: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                        placeholder="例如：專案設計費、顧問費"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">期間 (起)</label>
+                      <input
+                        type="date"
+                        value={receiptData.periodStart}
+                        onChange={e => setReceiptData({ ...receiptData, periodStart: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">期間 (迄)</label>
+                      <input
+                        type="date"
+                        value={receiptData.periodEnd}
+                        onChange={e => setReceiptData({ ...receiptData, periodEnd: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
+
             </div>
 
-            {/* Payer Info */}
+            {/* Right Column: Payee Info */}
             {activeTab === 'real' && (
-              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
-                <h2 className="text-lg font-semibold flex items-center gap-2 mb-4 border-b border-slate-100 pb-3">
-                  <Building className="w-5 h-5 text-indigo-500" />
-                  給付單位與勞務資訊
-                </h2>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">給付單位 (公司名稱)</label>
-                  <input type="text" value={receiptData.payerName} onChange={e => setReceiptData({...receiptData, payerName: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="某某股份有限公司" />
-                </div>
-                <div className="col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">勞務內容</label>
-                  <input type="text" value={receiptData.description} onChange={e => setReceiptData({...receiptData, description: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="例如：專案設計費、顧問費" />
-                </div>
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">期間 (起)</label>
-                  <input type="date" value={receiptData.periodStart} onChange={e => setReceiptData({...receiptData, periodStart: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
-                </div>
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">期間 (迄)</label>
-                  <input type="date" value={receiptData.periodEnd} onChange={e => setReceiptData({...receiptData, periodEnd: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
-                </div>
+              <div className="space-y-6">
+                <PayeeInfoForm />
               </div>
-            </div>
             )}
 
           </div>
-
-          {/* Right Column: Payee Info */}
-          {activeTab === 'real' && (
-            <div className="space-y-6">
-              
-              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
-                <h2 className="text-lg font-semibold flex items-center gap-2 mb-4 border-b border-slate-100 pb-3">
-                  <User className="w-5 h-5 text-indigo-500" />
-                  所得人資料
-                </h2>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">姓名</label>
-                  <input type="text" value={receiptData.payeeName} onChange={e => setReceiptData({...receiptData, payeeName: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="王小明" />
-                </div>
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">身分證字號 / 居留證號</label>
-                  <input 
-                    type="text" 
-                    value={receiptData.payeeId} 
-                    onChange={e => setReceiptData({...receiptData, payeeId: e.target.value})} 
-                    className={`w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none ${
-                      receiptData.nationality === 'domestic' && receiptData.payeeId && !validateTaiwanId(receiptData.payeeId)
-                        ? 'border-red-500 focus:ring-red-500'
-                        : 'border-slate-300'
-                    }`} 
-                    placeholder="A123456789" 
-                  />
-                  {receiptData.nationality === 'domestic' && receiptData.payeeId && !validateTaiwanId(receiptData.payeeId) && (
-                    <p className="text-red-500 text-xs mt-1">格式不正確</p>
-                  )}
-                </div>
-                <div className="col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">戶籍地址</label>
-                  <input type="text" value={receiptData.payeeAddress} onChange={e => setReceiptData({...receiptData, payeeAddress: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="台北市信義區..." />
-                </div>
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">聯絡電話</label>
-                  <input type="text" value={receiptData.payeePhone} onChange={e => setReceiptData({...receiptData, payeePhone: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="0912-345-678" />
-                </div>
-              </div>
-
-              <h3 className="text-sm font-semibold mt-6 mb-3 text-slate-700">匯款資訊</h3>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">銀行名稱</label>
-                  <input type="text" value={receiptData.bankName} onChange={e => setReceiptData({...receiptData, bankName: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="例如：國泰世華銀行" />
-                </div>
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">分行名稱</label>
-                  <input type="text" value={receiptData.bankBranch} onChange={e => setReceiptData({...receiptData, bankBranch: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="例如：信義分行" />
-                </div>
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">帳號</label>
-                  <input type="text" value={receiptData.accountNumber} onChange={e => setReceiptData({...receiptData, accountNumber: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="請輸入純數字帳號" />
-                </div>
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">戶名</label>
-                  <input type="text" value={receiptData.accountName} onChange={e => setReceiptData({...receiptData, accountName: e.target.value})} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="通常同所得人姓名" />
-                </div>
-                <div className="col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-2">付款方式</label>
-                  <div className="flex gap-4">
-                    {['現金', '匯款', '支票', '禮券'].map(method => (
-                      <label key={method} className="flex items-center gap-1.5 text-sm cursor-pointer">
-                        <input
-                          type="radio"
-                          name="paymentMethod"
-                          value={method}
-                          checked={receiptData.paymentMethod === method}
-                          onChange={(e) => setReceiptData({...receiptData, paymentMethod: e.target.value})}
-                          className="w-4 h-4 text-indigo-600 focus:ring-indigo-500"
-                        />
-                        {method}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <h3 className="text-sm font-semibold mt-6 mb-3 text-slate-700">證件上傳 (選填，將自動貼入 PDF)</h3>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">身分證正面</label>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    ref={fileInputFrontRef}
-                    onChange={(e) => handleImageUpload(e, 'front')}
-                    className="block w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100 cursor-pointer"
-                  />
-                  {receiptData.idFrontImage && (
-                    <div className="mt-2 relative h-24 bg-slate-100 rounded-lg overflow-hidden border border-slate-200">
-                      <img src={receiptData.idFrontImage} alt="Front ID" className="w-full h-full object-contain" />
-                      <button onClick={() => setReceiptData({...receiptData, idFrontImage: ''})} className="absolute top-1 right-1 bg-white/80 p-1 rounded-full text-red-500 hover:bg-red-50"><Trash2 className="w-4 h-4" /></button>
-                    </div>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">身分證反面</label>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    ref={fileInputBackRef}
-                    onChange={(e) => handleImageUpload(e, 'back')}
-                    className="block w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100 cursor-pointer"
-                  />
-                  {receiptData.idBackImage && (
-                    <div className="mt-2 relative h-24 bg-slate-100 rounded-lg overflow-hidden border border-slate-200">
-                      <img src={receiptData.idBackImage} alt="Back ID" className="w-full h-full object-contain" />
-                      <button onClick={() => setReceiptData({...receiptData, idBackImage: ''})} className="absolute top-1 right-1 bg-white/80 p-1 rounded-full text-red-500 hover:bg-red-50"><Trash2 className="w-4 h-4" /></button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-          )}
-
-        </div>
+        </ReceiptFormProvider>
 
         {/* Installment Results Table */}
         {activeTab === 'real' && installments.length > 0 && (
@@ -750,6 +586,32 @@ export default function App() {
                 className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors"
               >
                 確定帶入
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clear All Confirmation Modal */}
+      {showClearConfirm && (
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-sm w-full p-6">
+            <h3 className="text-lg font-semibold text-slate-900 mb-2">確認清除所有資料</h3>
+            <p className="text-slate-600 text-sm mb-6">
+              這將清空試算與真實資料、分期設定、已上傳圖片與預覽狀態，且無法復原。
+            </p>
+            <div className="flex justify-end gap-3">
+              <button
+                onClick={() => setShowClearConfirm(false)}
+                className="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleClearAllData}
+                className="px-4 py-2 text-sm font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors"
+              >
+                確定清除
               </button>
             </div>
           </div>
